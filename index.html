@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="robots" content="noindex, nofollow">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#3a1418">
+<title>watches</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: radial-gradient(circle at 50% 30%, #5a2128, #2a0e11 70%); color: #f3e9dc; font: 18px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; padding: 24px; }
+  main { width: 100%; max-width: 380px; text-align: center; }
+  .dial { width: 92px; height: 92px; margin: 0 auto 18px; border-radius: 50%; border: 6px solid #c9a45c; background: #f6f1e7; position: relative; box-shadow: 0 6px 24px rgba(0,0,0,.4); }
+  .dial::before, .dial::after { content: ""; position: absolute; left: 50%; bottom: 50%; width: 4px; background: #222; border-radius: 2px; transform-origin: 50% 100%; }
+  .dial::before { height: 26px; margin-left: -2px; transform: rotate(-60deg); }
+  .dial::after { height: 34px; margin-left: -2px; transform: rotate(60deg); }
+  h1 { font-size: 1.6rem; margin: 0 0 6px; font-weight: 800; }
+  p { margin: 0 0 18px; color: #e2d2c0; }
+  input { width: 100%; font: inherit; font-size: 1.15rem; padding: 14px 16px; border-radius: 14px; border: 2px solid #c9a45c; background: #fffaf2; color: #222; text-align: center; }
+  button { margin-top: 14px; width: 100%; font: inherit; font-weight: 800; font-size: 1.15rem; padding: 14px; border: 0; border-radius: 14px; background: #c9a45c; color: #2a0e11; }
+  button:disabled { opacity: .6; }
+  .msg { min-height: 1.5em; margin-top: 14px; color: #ffd9a8; }
+  .small { font-size: .9rem; color: #c9b39c; margin-top: 18px; }
+</style>
+</head>
+<body>
+<main>
+  <div class="dial" aria-hidden="true"></div>
+  <h1>watches</h1>
+  <p id="lead">this page is locked. type the password you were given.</p>
+  <form id="f" autocomplete="off">
+    <input id="pw" type="text" inputmode="text" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="password" aria-label="password">
+    <button id="go" type="submit">open</button>
+  </form>
+  <div class="msg" id="msg" role="status"></div>
+  <div class="small">once it opens, it stays unlocked on this phone.</div>
+</main>
+<script>
+(() => {
+  const VER = 'c2421258c867', SALT = 'XCZr56WqeNcCeOb7PErxnA==', ITER = 1000000, CACHE = 'pa-' + VER;
+  const $ = id => document.getElementById(id), msg = t => { $('msg').textContent = t; };
+  const app = () => location.replace('app/index.html' + location.hash);
+  const norm = s => s.trim().toLowerCase().replace(/[\s\-_.,]+/g, ' ');
+  const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+  if (!('serviceWorker' in navigator) || !window.crypto || !crypto.subtle || !window.caches) {
+    $('lead').textContent = 'this browser can\u2019t open the page. try chrome or samsung internet.'; $('f').hidden = true; return;
+  }
+  /* the unlock key is kept on this device (it can't be read back out), so a new version opens without the password */
+  const idb = (mode, fn) => new Promise((ok, no) => {
+    const r = indexedDB.open('pa-lock', 1); r.onupgradeneeded = () => r.result.createObjectStore('k');
+    r.onerror = () => no(r.error); r.onsuccess = () => { const tx = r.result.transaction('k', mode), q = fn(tx.objectStore('k')); tx.oncomplete = () => ok(q && q.result); tx.onerror = () => no(tx.error); };
+  });
+  const getKey = () => idb('readonly', s => s.get('key')).catch(() => null);
+  const putKey = k => idb('readwrite', s => s.put(k, 'key')).catch(() => null);
+  const derive = async pw => {
+    const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(norm(pw)), 'PBKDF2', false, ['deriveKey']);
+    return crypto.subtle.deriveKey({ name: 'PBKDF2', salt: b64(SALT), iterations: ITER, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+  };
+  let data = null;
+  const fetchData = async () => data || (data = new Uint8Array(await (await fetch('data.bin?v=' + VER, { cache: 'no-cache' })).arrayBuffer()));
+  const unlock = async key => {
+    const bin = await fetchData();
+    const plain = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bin.subarray(0, 12) }, key, bin.subarray(12)));
+    const hl = new DataView(plain.buffer).getUint32(0, true), list = JSON.parse(new TextDecoder().decode(plain.subarray(4, 4 + hl))), at = 4 + hl;
+    const cache = await caches.open(CACHE), base = new URL('app/', location.href).href;
+    await Promise.all(list.map(f => cache.put(base + f.p, new Response(plain.slice(at + f.o, at + f.o + f.l), { headers: { 'Content-Type': f.t } }))));
+    for (const k of await caches.keys()) if (k.startsWith('pa-') && k !== CACHE) await caches.delete(k);
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+  };
+  const ready = navigator.serviceWorker.register('sw.js').then(() => navigator.serviceWorker.ready);
+  (async () => {
+    await ready;
+    if (await caches.has(CACHE)) return app();
+    const k = await getKey();
+    if (k) { msg('opening\u2026'); try { await unlock(k); return app(); } catch (e) { msg(''); } }
+    $('pw').focus();
+  })();
+  $('f').onsubmit = async e => {
+    e.preventDefault(); const pw = $('pw').value; if (!norm(pw)) return;
+    $('go').disabled = true; msg('checking\u2026');
+    try {
+      const key = await derive(pw); await ready;
+      try { await unlock(key); } catch (err) { if (err && err.name === 'OperationError') { msg('that password didn\u2019t work. check the words and try again.'); $('go').disabled = false; return; } throw err; }
+      await putKey(key); msg('opening\u2026'); app();
+    } catch (err) { msg('something went wrong: ' + (err && err.message || err)); $('go').disabled = false; }
+  };
+})();
+</script>
+</body>
+</html>
